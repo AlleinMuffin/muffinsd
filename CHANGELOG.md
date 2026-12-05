@@ -35,7 +35,7 @@ C 版（`c/muffinsd.c`）与 Python 版（`python/muffinsd.py`）保持功能一
 - 查询被拒绝（access denied）时不再误报为“没有计划关机”
 - 设置提示与 `status` 的剩余时间显示不一致
 
-## alpha - 2026-12-04（未发布）
+## [alpha] 版本 - 2026-12-04（未发布）
 
 第一个使用 `schtasks` + 任务 XML 的原型：Windows 定时关机、查询与取消。
 
@@ -54,7 +54,7 @@ C 版（`c/muffinsd.c`）与 Python 版（`python/muffinsd.py`）保持功能一
 - 早期原型曾尝试用 WMI `Win32_OperatingSystem.ShutDownTime` 查询计划任务，实测在 `shutdown /t` 之后该属性仍为空，方案作废，改为读取任务计划 XML。
 - 本版本默认强制关机（`/s /f /t 0`）；1.0.0 起改为需要显式 `--force`。
 
-## indev 阶段（2026-11-26 ~ 2026-12-02，未发布）
+## [indev] 阶段（2026-11-26 ~ 2026-12-02，未发布）
 
 `indev`（in development）指正式版本之前的实验性尝试，不参与语义化版本。这些文件都留在团队仓库 `MuffinLab-Org/dev-lab`，不属于 1.0.0 的命令行接口，仅作为演进记录。
 
