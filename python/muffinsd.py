@@ -8,7 +8,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "1.0.0"
 
 
 # ===== 语言区 =====

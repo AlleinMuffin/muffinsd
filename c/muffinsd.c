@@ -23,7 +23,7 @@
 #include <ctype.h>
 
 #define MAX_MINUTES 1440
-#define APP_VERSION "0.2.0"
+#define APP_VERSION "1.0.0"
 
 /* status codes */
 #define ST_OK        0
