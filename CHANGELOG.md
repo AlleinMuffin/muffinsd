@@ -70,6 +70,4 @@ C 版（`c/muffinsd.c`）与 Python 版（`python/muffinsd.py`）保持功能一
 ## 版本说明
 
 - 版本命名：`indev`（实验）→ `alpha`（可用原型）→ `1.0.0`（首个正式版本）。
-- 当前正式版本为 **1.0.0**；仓库尚未创建 release / tag，建议合并后补打 `v1.0.0`。
-- 开发期间 alpha 阶段内部曾记为 0.1.0，CLI 完成时内部用过 0.2.0；两者都不对外单独发布，1.0.0 是第一个正式版本。
 - 版本号以 `c/muffinsd.c` 和 `python/muffinsd.py` 中的 `APP_VERSION` 为准，发布时需同步更新本文件。
