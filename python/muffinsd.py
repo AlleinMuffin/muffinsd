@@ -8,7 +8,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 # ===== 语言区 =====
@@ -88,7 +88,8 @@ HELP_ZH = (
     "  muffinsd <时间> [选项]\n"
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
-    "  muffinsd --help\n"
+    "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
     "时间格式:\n"
@@ -104,6 +105,7 @@ HELP_ZH = (
     "  -f, --force       强制关闭正在运行的程序\n"
     "  -s, --status      查看计划关机状态\n"
     "  -c, --cancel      取消已计划的关机\n"
+    "  -cl, --clean      清理已过期的历史计划\n"
     "  -h, --help        显示本帮助\n"
     "  -v, --version     显示版本号\n"
     "\n"
@@ -117,6 +119,7 @@ HELP_ZH = (
     "  muffinsd -s\n"
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
+    "  muffinsd clean\n"
     "\n"
     "注意: --force 会强制关闭程序，未保存的数据可能丢失。"
 )
@@ -127,7 +130,8 @@ HELP_EN = (
     "  muffinsd <time> [options]\n"
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
-    "  muffinsd --help\n"
+    "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
     "Time formats:\n"
@@ -143,6 +147,7 @@ HELP_EN = (
     "  -f, --force       Force close running applications\n"
     "  -s, --status      Show shutdown status\n"
     "  -c, --cancel      Cancel the scheduled shutdown\n"
+    "  -cl, --clean      Clean up an expired plan\n"
     "  -h, --help        Show this help\n"
     "  -v, --version     Show program version\n"
     "\n"
@@ -156,6 +161,7 @@ HELP_EN = (
     "  muffinsd -s\n"
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
+    "  muffinsd clean\n"
     "\n"
     "Note: --force closes programs without saving; unsaved data may be lost."
 )
@@ -246,6 +252,29 @@ def delete_task():
     """删除任务，返回 (ok, output)。"""
     rc, output = run_schtasks(["/delete", "/tn", TASK_NAME, "/f"])
     return rc == 0, output
+
+
+def get_task_run_info():
+    """任务上次执行结果为 0 时返回 True（说明真的执行过）。"""
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-ScheduledTaskInfo -TaskName '{TASK_NAME}').LastTaskResult"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except FileNotFoundError:
+        return False
+
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not lines:
+        return False
+    try:
+        value = int(lines[-1], 0)
+    except ValueError:
+        return False
+    return value == 0
 
 
 # ===== 时间解析区 =====
@@ -368,6 +397,32 @@ def cancel():
                      f"Failed to delete the task: {output}")
 
 
+def clean():
+    """清理已过期的历史计划，返回 (status, message)。"""
+    target, force, output, ok = query_task()
+    if not ok:
+        return ERROR, tr("无法查询任务。", "Cannot query the task.")
+    if target is None:
+        return INACTIVE, tr("当前没有需要清理的记录。",
+                            "There is no record to clean up.")
+    if (target - datetime.now()).total_seconds() > 0:
+        return NOTHING_TO_CANCEL, tr("当前有正在倒计时的计划，请使用 cancel 取消。",
+                                     "A shutdown is currently counting down; use cancel to remove it.")
+
+    executed = get_task_run_info()
+    when = target.strftime("%Y-%m-%d %H:%M")
+    deleted, output = delete_task()
+    if not deleted:
+        return ERROR, tr(f"清理失败：{output}",
+                         f"Failed to clean up: {output}")
+
+    if executed:
+        return OK, tr(f"已清理原定于 {when} 的历史计划（状态：成功执行）。",
+                      f"Cleaned up the historical plan for {when} (status: executed successfully).")
+    return OK, tr(f"已清理原定于 {when} 的历史计划（状态：已错过）。",
+                  f"Cleaned up the historical plan for {when} (status: missed).")
+
+
 def get_status():
     """查询当前状态，返回 (status, 多行文本)。"""
     target, force, output, ok = query_task()
@@ -381,8 +436,13 @@ def get_status():
     remaining = (target - datetime.now()).total_seconds()
     when = target.strftime("%Y-%m-%d %H:%M")
     if remaining <= 0:
-        return INACTIVE, tr(f"[INFO] {when} 的计划已经过期。\n",
-                            f"[INFO] The plan for {when} has already passed.\n")
+        lines = [
+            tr(f"[INFO] 计划关机时间：{when}\n",
+               f"[INFO] Shutdown scheduled at {when}.\n"),
+            tr("[WARN] 发现已过期的历史计划，运行 muffinsd clean (-cl) 可清理。\n",
+               "[WARN] An expired plan was found. Run \"muffinsd clean (-cl)\" to clean it up.\n"),
+        ]
+        return INACTIVE, "".join(lines)
 
     minutes = int((remaining + 30) // 60)
     left = format_left(minutes)
@@ -426,14 +486,15 @@ def usage_error(detail):
 
 
 def show_status_and_help():
-    """无参数时的落点：显示状态 + 帮助，然后等回车。"""
+    """无参数时的落点：版本 + 状态 + 提示，然后等回车。"""
+    print(f"muffinsd v{APP_VERSION}")
     _, block = get_status()
     print(block, end="")
     print()
-    print(help_text())
-    print()
+    print(tr("运行 muffinsd help 获取更多信息。（按回车键退出）",
+             "Run 'muffinsd help' for more information. (Press Enter to exit)"))
     try:
-        input(tr("按回车键退出...", "Press Enter to exit..."))
+        input()
     except EOFError:
         pass
 
@@ -448,10 +509,10 @@ def run_cli(args):
 
     # help / version 只能单独使用
     for item in lowered:
-        if item in ("-h", "--help"):
+        if item in ("-h", "--help", "help"):
             if len(args) > 1:
-                return usage_error(tr("--help 不能与其他参数一起使用。",
-                                      "--help cannot be combined with other arguments."))
+                return usage_error(tr("help/--help 不能与其他参数一起使用。",
+                                      "help/--help cannot be combined with other arguments."))
             print(help_text())
             return 0
         if item in ("-v", "--version"):
@@ -464,9 +525,13 @@ def run_cli(args):
     force = False
     want_status = False
     want_cancel = False
+    want_clean = False
     time_text = None
 
     for original in args:
+        if original == "-C":
+            return usage_error(tr("不支持 -C；取消请用 -c，清理请用 -cl。",
+                                  "Unsupported -C; use -c to cancel and -cl to clean."))
         item = original.lower()
 
         if item in ("-f", "--force"):
@@ -475,6 +540,8 @@ def run_cli(args):
             want_status = True
         elif item in ("-c", "--cancel", "cancel"):
             want_cancel = True
+        elif item in ("-cl", "--clean", "clean"):
+            want_clean = True
         elif item.startswith("-") and len(item) > 1:
             return usage_error(tr(f"未知参数：{original}",
                                   f"Unknown argument: {original}"))
@@ -484,17 +551,28 @@ def run_cli(args):
                                       "Only one time value is allowed."))
             time_text = item
 
+    if want_cancel and want_clean:
+        return usage_error(tr("cancel 和 clean 不能同时使用。",
+                              "cancel and clean cannot be used together."))
     if want_cancel and (time_text is not None or want_status or force):
         return usage_error(tr("cancel 不能与其他参数一起使用。",
                               "cancel cannot be combined with other arguments."))
     if want_status and (time_text is not None or force):
         return usage_error(tr("status 不能与时间或 --force 一起使用。",
                               "status cannot be combined with a time value or --force."))
+    if want_clean and (time_text is not None or want_status or force):
+        return usage_error(tr("clean 不能与其他参数一起使用。",
+                              "clean cannot be combined with other arguments."))
 
     if want_cancel:
         status, message = cancel()
         print(format_status(status, message))
         return 0
+
+    if want_clean:
+        status, message = clean()
+        print(format_status(status, message))
+        return 0 if status in (OK, INACTIVE) else 1
 
     if want_status:
         status, block = get_status()

@@ -9,6 +9,24 @@ C 版（`c/muffinsd.c`）与 Python 版（`python/muffinsd.py`）保持功能一
 
 - 暂无
 
+## [1.1.0] - 2026-12-08
+
+计划清理与帮助入口调整；`status` 为纯只读。
+
+### 新增
+
+- `clean` / `--clean` / `-cl`：清理已过期的历史计划，按 `LastTaskResult` 播报“成功执行”或“已错过”
+- `muffinsd help` 作为查看完整帮助的第三种方式（与 `-h` / `--help` 等价）
+- 无参数运行时显示版本、当前状态和 `muffinsd help` 提示，不再打印完整帮助
+- 过期计划的状态查询会读取任务上次执行结果（`LastTaskResult`）
+
+### 变更
+
+- `status` 恢复为纯只读：发现过期计划只提示用 `clean` 清理，不再自动删除
+- `clean` 遇到未过期的计划会拒绝执行，提示改用 `cancel`
+- 禁止 `-C`：取消用 `-c`，清理用 `-cl`；`cancel` 与 `clean` 不能同时使用
+- 帮助文本更新：新增 `clean`、`help` 的用法与示例
+
 ## [1.0.0] - 2026-12-05
 
 首个正式版本（`APP_VERSION = "1.0.0"`）：Windows 定时关机 CLI，支持正常/强制关机、状态查询、取消与中英双语。
@@ -69,5 +87,6 @@ C 版（`c/muffinsd.c`）与 Python 版（`python/muffinsd.py`）保持功能一
 
 ## 版本说明
 
-- 版本命名：`indev`（实验）→ `alpha`（可用原型）→ `1.0.0`（首个正式版本）。
+- 版本命名：`indev`（实验）→ `alpha`（可用原型）→ `1.0.0`（首个正式版本）→ `1.1.0`。
+- 当前正式版本为 **1.1.0**。
 - 版本号以 `c/muffinsd.c` 和 `python/muffinsd.py` 中的 `APP_VERSION` 为准，发布时需同步更新本文件。

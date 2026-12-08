@@ -41,7 +41,7 @@
 
 #### 下载
 
-发布后可从 [Releases](https://github.com/AlleinMuffin/muffinsd/releases) 页面获取最新版本（`v1.0.0`）；发布之前，请按“从源码构建”一节自行编译。
+发布后可从 [Releases](https://github.com/AlleinMuffin/muffinsd/releases) 页面获取最新版本（`v1.1.0`）；发布之前，请按“从源码构建”一节自行编译。
 
 1. 下载适用于 Windows 的可执行文件。
 2. 如果下载的是压缩包，请先解压。
@@ -83,8 +83,11 @@ muffinsd status
 # 取消已计划的关机任务
 muffinsd cancel
 
+# 清理已过期的历史计划
+muffinsd clean
+
 # 查看帮助信息
-muffinsd --help
+muffinsd help
 
 # 查看版本信息
 muffinsd --version
@@ -98,11 +101,14 @@ muffinsd --version
 | `muffinsd <time> --force` / `-f` | 创建强制关机任务 |
 | `muffinsd status` / `--status` / `-s` | 查询当前关机任务 |
 | `muffinsd cancel` / `--cancel` / `-c` | 取消关机任务 |
-| `muffinsd --help` / `-h` | 显示帮助信息 |
+| `muffinsd clean` / `--clean` / `-cl` | 清理已过期的历史计划 |
+| `muffinsd help` / `--help` / `-h` | 显示帮助信息 |
 | `muffinsd --version` / `-v` | 显示版本信息 |
-| `muffinsd` | 显示当前状态与帮助 |
+| `muffinsd` | 显示版本、当前状态与帮助提示 |
 
 参数位置不限，`muffinsd 30 --force` 与 `muffinsd --force 30` 等价。
+
+`status` 为只读操作；如果发现已过期的历史计划，会提示用 `muffinsd clean` 清理。
 
 #### 状态输出示例
 
@@ -265,7 +271,7 @@ Rather than running as a background service, it uses the Windows Task Scheduler 
 
 #### Download
 
-The latest release (`v1.0.0`) will be available on the [Releases](https://github.com/AlleinMuffin/muffinsd/releases) page; until it is published, build from source as described below.
+The latest release (`v1.1.0`) will be available on the [Releases](https://github.com/AlleinMuffin/muffinsd/releases) page; until it is published, build from source as described below.
 
 1. Download the appropriate Windows executable.
 2. Extract the downloaded archive, if applicable.
@@ -307,8 +313,11 @@ muffinsd status
 # Cancel the scheduled shutdown
 muffinsd cancel
 
+# Clean up an expired historical plan
+muffinsd clean
+
 # Display help information
-muffinsd --help
+muffinsd help
 
 # Display version information
 muffinsd --version
@@ -322,11 +331,14 @@ muffinsd --version
 | `muffinsd <time> --force` / `-f` | Schedule a forced shutdown |
 | `muffinsd status` / `--status` / `-s` | Display the scheduled task |
 | `muffinsd cancel` / `--cancel` / `-c` | Cancel the scheduled task |
-| `muffinsd --help` / `-h` | Display help |
+| `muffinsd clean` / `--clean` / `-cl` | Clean up an expired historical plan |
+| `muffinsd help` / `--help` / `-h` | Display help |
 | `muffinsd --version` / `-v` | Display version |
-| `muffinsd` | Show current status and help |
+| `muffinsd` | Show version, current status, and a help hint |
 
 Options may appear before or after the time: `muffinsd 30 --force` and `muffinsd --force 30` are equivalent.
+
+`status` is read-only; when an expired historical plan is found, it suggests running `muffinsd clean`.
 
 #### Example Status Output
 

@@ -23,7 +23,7 @@
 #include <ctype.h>
 
 #define MAX_MINUTES 1440
-#define APP_VERSION "1.0.0"
+#define APP_VERSION "1.1.0"
 
 /* status codes */
 #define ST_OK        0
@@ -88,7 +88,8 @@ static const char *HELP_ZH =
     "  muffinsd <时间> [选项]\n"
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
-    "  muffinsd --help\n"
+    "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
     "时间格式:\n"
@@ -104,6 +105,7 @@ static const char *HELP_ZH =
     "  -f, --force       强制关闭正在运行的程序\n"
     "  -s, --status      查看计划关机状态\n"
     "  -c, --cancel      取消已计划的关机\n"
+    "  -cl, --clean      清理已过期的历史计划\n"
     "  -h, --help        显示本帮助\n"
     "  -v, --version     显示版本号\n"
     "\n"
@@ -117,6 +119,7 @@ static const char *HELP_ZH =
     "  muffinsd -s\n"
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
+    "  muffinsd clean\n"
     "\n"
     "注意: --force 会强制关闭程序，未保存的数据可能丢失。\n";
 
@@ -126,7 +129,8 @@ static const char *HELP_EN =
     "  muffinsd <time> [options]\n"
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
-    "  muffinsd --help\n"
+    "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
     "Time formats:\n"
@@ -142,6 +146,7 @@ static const char *HELP_EN =
     "  -f, --force       Force close running applications\n"
     "  -s, --status      Show shutdown status\n"
     "  -c, --cancel      Cancel the scheduled shutdown\n"
+    "  -cl, --clean      Clean up an expired plan\n"
     "  -h, --help        Show this help\n"
     "  -v, --version     Show program version\n"
     "\n"
@@ -155,6 +160,7 @@ static const char *HELP_EN =
     "  muffinsd -s\n"
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
+    "  muffinsd clean\n"
     "\n"
     "Note: --force closes programs without saving; unsaved data may be lost.\n";
 
@@ -305,12 +311,11 @@ static void make_temp_path(wchar_t *buf, size_t size, const wchar_t *name)
     buf[size - 1] = L'\0';
 }
 
-/* Run schtasks with the given arguments. Output goes to a temp file and is
- * copied into "out". Returns 1 when the process ran, 0 when it did not start. */
-static int run_schtasks(const wchar_t *args, char *out, DWORD out_size,
-                        DWORD *exit_code)
+/* Run a command line, redirect its output to a temp file, and read it back.
+ * Returns 1 when the process ran, 0 when it did not start. */
+static int run_capture(const wchar_t *cmdline, char *out, DWORD out_size,
+                       DWORD *exit_code)
 {
-    wchar_t exe[2048];
     wchar_t cmd[2048];
     wchar_t out_path[MAX_PATH];
     wchar_t pid_part[64];
@@ -337,9 +342,8 @@ static int run_schtasks(const wchar_t *args, char *out, DWORD out_size,
     }
     SetHandleInformation(file, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
 
-    _snwprintf(exe, 2048, L"schtasks.exe %s", args);
-    exe[2047] = L'\0';
-    memcpy(cmd, exe, sizeof(cmd));
+    _snwprintf(cmd, 2048, L"%s", cmdline);
+    cmd[2047] = L'\0';
 
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
@@ -385,6 +389,17 @@ static int run_schtasks(const wchar_t *args, char *out, DWORD out_size,
 
     DeleteFileW(out_path);
     return 1;
+}
+
+/* Run schtasks with the given arguments. */
+static int run_schtasks(const wchar_t *args, char *out, DWORD out_size,
+                        DWORD *exit_code)
+{
+    wchar_t cmd[2048];
+
+    _snwprintf(cmd, 2048, L"schtasks.exe %s", args);
+    cmd[2047] = L'\0';
+    return run_capture(cmd, out, out_size, exit_code);
 }
 
 static int write_utf16le(const wchar_t *path, const char *text)
@@ -516,6 +531,45 @@ static int delete_task(char *output, DWORD out_size)
         return 0;
     }
     return code == 0;
+}
+
+/* Returns 1 when the task's last run result is 0 (it really executed),
+ * 0 otherwise: never ran, failed, or the query itself failed. */
+static int get_task_run_info(void)
+{
+    wchar_t cmd[1024];
+    char out[2048];
+    char *line;
+    char *last;
+    char *end;
+    long value;
+    DWORD code;
+
+    _snwprintf(cmd, 1024,
+               L"powershell.exe -NoProfile -Command \"(Get-ScheduledTaskInfo -TaskName '%s').LastTaskResult\"",
+               TASK_NAME_W);
+    cmd[1023] = L'\0';
+
+    if (!run_capture(cmd, out, sizeof(out), &code)) {
+        return 0;
+    }
+
+    last = NULL;
+    for (line = strtok(out, "\r\n"); line != NULL;
+         line = strtok(NULL, "\r\n")) {
+        if (*line != 0) {
+            last = line;
+        }
+    }
+    if (last == NULL) {
+        return 0;
+    }
+
+    value = strtol(last, &end, 0);
+    if (end == last) {
+        return 0;
+    }
+    return value == 0;
 }
 
 /* ===== time parsing layer ===== */
@@ -838,6 +892,59 @@ static int cancel(char *msg, size_t size)
     return ST_ERROR;
 }
 
+/* Remove an expired historical plan. Never touches an active countdown. */
+static int clean(char *msg, size_t size)
+{
+    char output[2048];
+    char when[32];
+    time_t target;
+    int force;
+    int found;
+    int executed;
+
+    found = query_task(&target, &force);
+    if (found < 0) {
+        _snprintf(msg, size, "%s",
+                  tr("无法查询任务。", "Cannot query the task."));
+        return ST_ERROR;
+    }
+    if (found == 0) {
+        _snprintf(msg, size, "%s",
+                  tr("当前没有需要清理的记录。",
+                     "There is no record to clean up."));
+        return ST_INACTIVE;
+    }
+
+    if ((long)difftime(target, time(NULL)) > 0) {
+        _snprintf(msg, size, "%s",
+                  tr("当前有正在倒计时的计划，请使用 cancel 取消。",
+                     "A shutdown is currently counting down; use cancel to remove it."));
+        return ST_NOTHING;
+    }
+
+    executed = get_task_run_info();
+    format_time(target, when, sizeof(when));
+
+    if (!delete_task(output, sizeof(output))) {
+        _snprintf(msg, size,
+                  tr("清理失败：%s", "Failed to clean up: %s"), output);
+        return ST_ERROR;
+    }
+
+    if (executed) {
+        _snprintf(msg, size,
+                  tr("已清理原定于 %s 的历史计划（状态：成功执行）。",
+                     "Cleaned up the historical plan for %s (status: executed successfully)."),
+                  when);
+    } else {
+        _snprintf(msg, size,
+                  tr("已清理原定于 %s 的历史计划（状态：已错过）。",
+                     "Cleaned up the historical plan for %s (status: missed)."),
+                  when);
+    }
+    return ST_OK;
+}
+
 /* Builds the whole multi-line status block (labels included). */
 static int get_status(char *msg, size_t size)
 {
@@ -870,9 +977,12 @@ static int get_status(char *msg, size_t size)
 
     if (remaining <= 0) {
         append(msg, size,
-               tr("[INFO] %s 的计划已经过期。\n",
-                  "[INFO] The plan for %s has already passed.\n"),
+               tr("[INFO] 计划关机时间：%s\n",
+                  "[INFO] Shutdown scheduled at %s.\n"),
                when);
+        append(msg, size, "%s\n",
+               tr("[WARN] 发现已过期的历史计划，运行 muffinsd clean (-cl) 可清理。",
+                  "[WARN] An expired plan was found. Run \"muffinsd clean (-cl)\" to clean it up."));
         return ST_INACTIVE;
     }
 
@@ -924,11 +1034,13 @@ static void show_status_and_help(void)
 {
     char msg[1024];
 
+    printf("muffinsd v%s\n", APP_VERSION);
     get_status(msg, sizeof(msg));
     fputs(msg, stdout);
-    printf("\n%s\n", tr(HELP_ZH, HELP_EN));
-    fputs(tr("按回车键退出...", "Press Enter to exit..."), stdout);
+    printf("\n%s\n", tr("运行 muffinsd help 获取更多信息。（按回车键退出）",
+                        "Run 'muffinsd help' for more information. (Press Enter to exit)"));
     fflush(stdout);
+
     if (getchar() == EOF) {
         /* piped input, nothing to wait for */
     }
@@ -952,6 +1064,7 @@ static int run_cli(int argc, char **argv)
     char force;
     char want_status;
     char want_cancel;
+    char want_clean;
     time_t target;
     int i;
 
@@ -963,10 +1076,11 @@ static int run_cli(int argc, char **argv)
     /* help / version must be used alone */
     for (i = 1; i < argc; i++) {
         copy_lower(text, sizeof(text), argv[i]);
-        if (strcmp(text, "-h") == 0 || strcmp(text, "--help") == 0) {
+        if (strcmp(text, "-h") == 0 || strcmp(text, "--help") == 0 ||
+            strcmp(text, "help") == 0) {
             if (argc > 2) {
-                return usage_error(tr("--help 不能与其他参数一起使用。",
-                                      "--help cannot be combined with other arguments."));
+                return usage_error(tr("help/--help 不能与其他参数一起使用。",
+                                      "help/--help cannot be combined with other arguments."));
             }
             fputs(tr(HELP_ZH, HELP_EN), stdout);
             return 0;
@@ -985,8 +1099,13 @@ static int run_cli(int argc, char **argv)
     force = 0;
     want_status = 0;
     want_cancel = 0;
+    want_clean = 0;
 
     for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-C") == 0) {
+            return usage_error(tr("不支持 -C；取消请用 -c，清理请用 -cl。",
+                                  "Unsupported -C; use -c to cancel and -cl to clean."));
+        }
         copy_lower(text, sizeof(text), argv[i]);
 
         if (strcmp(text, "-f") == 0 || strcmp(text, "--force") == 0) {
@@ -997,6 +1116,10 @@ static int run_cli(int argc, char **argv)
                    strcmp(text, "-c") == 0 ||
                    strcmp(text, "--cancel") == 0) {
             want_cancel = 1;
+        } else if (strcmp(text, "clean") == 0 ||
+                   strcmp(text, "-cl") == 0 ||
+                   strcmp(text, "--clean") == 0) {
+            want_clean = 1;
         } else if (strcmp(text, "status") == 0) {
             want_status = 1;
         } else if (text[0] == '-' && text[1] != 0) {
@@ -1014,6 +1137,10 @@ static int run_cli(int argc, char **argv)
         }
     }
 
+    if (want_cancel && want_clean) {
+        return usage_error(tr("cancel 和 clean 不能同时使用。",
+                              "cancel and clean cannot be used together."));
+    }
     if (want_cancel && (time_set || want_status || force)) {
         return usage_error(tr("cancel 不能与其他参数一起使用。",
                               "cancel cannot be combined with other arguments."));
@@ -1022,10 +1149,20 @@ static int run_cli(int argc, char **argv)
         return usage_error(tr("status 不能与时间或 --force 一起使用。",
                               "status cannot be combined with a time value or --force."));
     }
+    if (want_clean && (time_set || want_status || force)) {
+        return usage_error(tr("clean 不能与其他参数一起使用。",
+                              "clean cannot be combined with other arguments."));
+    }
 
     if (want_cancel) {
         print_status(cancel(msg, sizeof(msg)), msg);
         return 0;
+    }
+
+    if (want_clean) {
+        int status = clean(msg, sizeof(msg));
+        print_status(status, msg);
+        return (status == ST_ERROR || status == ST_NOTHING) ? 1 : 0;
     }
 
     if (want_status) {
