@@ -8,7 +8,10 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
+
+# 测试/演示用：设置 MUFFINSD_DRY_RUN=1 后，任何真实电源操作、任务创建和删除都不会执行。
+DRY_RUN = os.environ.get("MUFFINSD_DRY_RUN") == "1"
 
 
 # ===== 语言区 =====
@@ -38,6 +41,10 @@ NOTHING_TO_CANCEL = "nothing_to_cancel"
 ERROR = "error"
 ACTIVE = "active"
 INACTIVE = "inactive"
+
+SHUTDOWN = "shutdown"
+RESTART = "restart"
+SLEEP = "sleep"
 
 # 任务 XML 模板。用 XML 而不是命令行参数，是因为 /sc once /sd 的日期格式跟系统语言绑定，
 # 而 XML 里的 StartBoundary 是固定的 ISO 格式，换语言也不会变。
@@ -86,11 +93,18 @@ HELP_ZH = (
     "用法:\n"
     "\n"
     "  muffinsd <时间> [选项]\n"
+    "  muffinsd <动作> <时间> [选项]\n"
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
     "  muffinsd clean | --clean | -cl\n"
     "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
+    "\n"
+    "动作:\n"
+    "\n"
+    "  shutdown    关机（默认）\n"
+    "  restart     重启\n"
+    "  sleep       休眠（hibernate 同义）\n"
     "\n"
     "时间格式:\n"
     "\n"
@@ -115,6 +129,9 @@ HELP_ZH = (
     "  muffinsd 30 --force\n"
     "  muffinsd 1h30m\n"
     "  muffinsd 23:00 -f\n"
+    "  muffinsd restart 30\n"
+    "  muffinsd sleep 23:00\n"
+    "  muffinsd now\n"
     "  muffinsd status\n"
     "  muffinsd -s\n"
     "  muffinsd cancel\n"
@@ -128,11 +145,18 @@ HELP_EN = (
     "Usage:\n"
     "\n"
     "  muffinsd <time> [options]\n"
+    "  muffinsd <action> <time> [options]\n"
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
     "  muffinsd clean | --clean | -cl\n"
     "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
+    "\n"
+    "Actions:\n"
+    "\n"
+    "  shutdown    Shut down (default)\n"
+    "  restart     Restart\n"
+    "  sleep       Hibernate (alias: hibernate)\n"
     "\n"
     "Time formats:\n"
     "\n"
@@ -157,6 +181,9 @@ HELP_EN = (
     "  muffinsd 30 --force\n"
     "  muffinsd 1h30m\n"
     "  muffinsd 23:00 -f\n"
+    "  muffinsd restart 30\n"
+    "  muffinsd sleep 23:00\n"
+    "  muffinsd now\n"
     "  muffinsd status\n"
     "  muffinsd -s\n"
     "  muffinsd cancel\n"
@@ -188,23 +215,29 @@ def run_schtasks(args):
     return result.returncode, output
 
 
-def shutdown_arguments(force):
-    """正常模式 /s /t 0，强制模式 /s /f /t 0。"""
+def shutdown_arguments(action, force):
+    """按动作生成 shutdown.exe 参数。休眠绝不能带 /t。"""
+    if action == SLEEP:
+        return "/h /f" if force else "/h"
+    if action == RESTART:
+        return "/r /f /t 0" if force else "/r /t 0"
     return "/s /f /t 0" if force else "/s /t 0"
 
 
-def task_xml(target, force):
-    """把目标时间和关机参数填进 XML 模板。"""
+def task_xml(target, action, force):
+    """把目标时间、动作和参数填进 XML 模板。"""
     text = TASK_XML.replace("__START__", target.strftime("%Y-%m-%dT%H:%M:%S"))
-    return text.replace("__ARGS__", shutdown_arguments(force))
+    return text.replace("__ARGS__", shutdown_arguments(action, force))
 
 
-def create_task(target, force):
-    """创建（覆盖）关机任务，返回 (ok, output)。"""
+def create_task(target, action, force):
+    """创建（覆盖）任务，返回 (ok, output)。"""
+    if DRY_RUN:
+        return True, "dry run"
     path = os.path.join(tempfile.gettempdir(), f"muffinsd_{os.getpid()}.xml")
     try:
         with open(path, "w", encoding="utf-16") as f:
-            f.write(task_xml(target, force))
+            f.write(task_xml(target, action, force))
         rc, output = run_schtasks(["/create", "/tn", TASK_NAME, "/xml", path, "/f"])
         return rc == 0, output
     except OSError as e:
@@ -217,39 +250,47 @@ def create_task(target, force):
 
 
 def query_task():
-    """查询任务，返回 (target, force, output, ok)。
+    """查询任务，返回 (target, action, force, output, ok)。
 
     ok=False 表示查询本身失败；ok=True 且 target=None 表示没有计划。
     """
     rc, output = run_schtasks(["/query", "/tn", TASK_NAME, "/xml"])
     if rc == -1:
-        return None, False, output, False
+        return None, SHUTDOWN, False, output, False
     if rc != 0:
         # "拒绝访问" 是真失败，其余按“没有任务”处理
         if "denied" in output.lower() or "拒绝访问" in output:
-            return None, False, output, False
-        return None, False, "", True
+            return None, SHUTDOWN, False, output, False
+        return None, SHUTDOWN, False, "", True
 
+    action = SHUTDOWN
     force = False
     m = re.search(r"<Arguments>([^<]*)</Arguments>", output)
     if m:
-        tokens = re.split(r"\s+", m.group(1).strip())
-        force = any(token.lower() in ("/f", "-f") for token in tokens)
+        tokens = [token.lower() for token in re.split(r"\s+", m.group(1).strip())
+                  if token]
+        force = any(token in ("/f", "-f") for token in tokens)
+        if "/r" in tokens:
+            action = RESTART
+        elif "/h" in tokens:
+            action = SLEEP
 
     m = re.search(r"<StartBoundary>([^<]+)</StartBoundary>", output)
     if not m:
-        return None, False, "cannot find StartBoundary in task xml", False
+        return None, SHUTDOWN, False, "cannot find StartBoundary in task xml", False
 
     value = m.group(1).strip()[:19]
     try:
         target = datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
     except ValueError:
-        return None, False, f"unexpected StartBoundary format: {m.group(1)}", False
-    return target, force, "", True
+        return None, SHUTDOWN, False, f"unexpected StartBoundary format: {m.group(1)}", False
+    return target, action, force, "", True
 
 
 def delete_task():
     """删除任务，返回 (ok, output)。"""
+    if DRY_RUN:
+        return True, "dry run"
     rc, output = run_schtasks(["/delete", "/tn", TASK_NAME, "/f"])
     return rc == 0, output
 
@@ -283,6 +324,9 @@ def parse_time_input(text):
     text = text.strip().lower()
     now = datetime.now()
 
+    if text == "now":
+        return now
+
     # 时间点：HH:MM
     m = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
     if m:
@@ -307,7 +351,7 @@ def parse_time_input(text):
         minutes = int(m.group(2) or 0)
         seconds = int(m.group(3) or 0)
         total_seconds = hours * 3600 + minutes * 60 + seconds
-        if total_seconds <= 0 or total_seconds > MAX_MINUTES * 60:
+        if total_seconds > MAX_MINUTES * 60:
             limit = MAX_MINUTES // 60
             print(tr(f"[WARN] 时长无效：需在 1 秒到 {limit} 小时之间。",
                      f"[WARN] Invalid duration. Must be between 1 second and {limit} hours."))
@@ -319,7 +363,7 @@ def parse_time_input(text):
     # 纯数字：分钟
     if text.isdigit():
         minutes = int(text)
-        if not (1 <= minutes <= MAX_MINUTES):
+        if not (0 <= minutes <= MAX_MINUTES):
             print(tr(f"[WARN] 时长无效：需在 1 到 {MAX_MINUTES} 分钟之间。",
                      f"[WARN] Invalid duration. Must be between 1 and {MAX_MINUTES} minutes."))
             print(tr("[INFO] 更长的时长请直接使用 Windows 任务计划程序。",
@@ -333,6 +377,21 @@ def parse_time_input(text):
 
 
 # ===== 核心层 =====
+def action_word(action):
+    """动作的本地化名称（小写/中文）。"""
+    if action == RESTART:
+        return tr("重启", "restart")
+    if action == SLEEP:
+        return tr("休眠", "sleep")
+    return tr("关机", "shutdown")
+
+
+def action_cap(action):
+    """英文句首大写；中文原样返回。"""
+    word = action_word(action)
+    return word if CHINESE else word[0].upper() + word[1:]
+
+
 def format_left(minutes):
     """把剩余分钟数格式化成 '1 小时 30 分钟' / '1h 30m'。"""
     if minutes < 1:
@@ -345,39 +404,78 @@ def format_left(minutes):
     return tr(f"{minutes} 分钟", f"{minutes}m")
 
 
-def schedule(target, force):
-    """创建或替换关机任务，返回 (status, message)。"""
-    previous, _, _, _ = query_task()
+def run_action(action, force):
+    """直接执行电源动作，返回 (ok, output)。"""
+    if DRY_RUN:
+        return True, "dry run"
+    args = shutdown_arguments(action, force).split()
+    try:
+        result = subprocess.run(
+            ["shutdown"] + args,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except FileNotFoundError:
+        return False, "command not found: shutdown"
 
-    ok, output = create_task(target, force)
+    output = (result.stdout + result.stderr).strip()
+    if result.returncode != 0:
+        return False, output
+    if action == SLEEP and ("hibernat" in output.lower() or "休眠" in output):
+        return False, output
+    return True, output
+
+
+def execute_now(action, force):
+    """立刻执行：先清理旧任务，再直接调用 shutdown，不走 schtasks。"""
+    delete_task()
+    ok, output = run_action(action, force)
+
+    if ok:
+        return OK, tr(f"已执行{action_word(action)}。",
+                      f"{action_cap(action)} executed.")
+    if action == SLEEP:
+        return ERROR, tr("休眠失败，请确保系统已开启休眠功能。",
+                         "Failed to sleep; make sure hibernation is enabled.")
+    return ERROR, tr(f"{action_word(action)}失败：{output}",
+                     f"Failed to {action_word(action)}: {output}")
+
+
+def schedule(target, action, force):
+    """创建任务或立刻执行，返回 (status, message)。"""
+    remaining = (target - datetime.now()).total_seconds()
+    if remaining <= 5:
+        return execute_now(action, force)
+
+    previous, _, _, _, _ = query_task()
+
+    ok, output = create_task(target, action, force)
     if not ok:
         return ERROR, tr(f"创建任务失败：{output}",
                          f"Failed to create the task: {output}")
 
-    remaining = (target - datetime.now()).total_seconds()
-    if remaining < 0:
-        remaining = 0
     left = format_left(int((remaining + 30) // 60))
-
     when = target.strftime("%Y-%m-%d %H:%M")
+
     if previous is not None:
         old = previous.strftime("%Y-%m-%d %H:%M")
         if force:
-            return OK, tr(f"已安排在 {when} 强制关机（{left}后，替换了原计划 {old}）。",
-                          f"Shutdown scheduled at {when} (force, in {left}, replaced the plan for {old}).")
-        return OK, tr(f"已安排在 {when} 关机（{left}后，替换了原计划 {old}）。",
-                      f"Shutdown scheduled at {when} (in {left}, replaced the plan for {old}).")
+            return OK, tr(f"已安排在 {when} {action_word(action)}（{left}后，替换了原计划 {old}）。",
+                          f"{action_cap(action)} scheduled at {when} (force, in {left}, replaced the plan for {old}).")
+        return OK, tr(f"已安排在 {when} {action_word(action)}（{left}后，替换了原计划 {old}）。",
+                      f"{action_cap(action)} scheduled at {when} (in {left}, replaced the plan for {old}).")
 
     if force:
-        return OK, tr(f"已安排在 {when} 强制关机（{left}后）。",
-                      f"Shutdown scheduled at {when} (force, in {left}).")
-    return OK, tr(f"已安排在 {when} 关机（{left}后）。",
-                  f"Shutdown scheduled at {when} (in {left}).")
+        return OK, tr(f"已安排在 {when} {action_word(action)}（{left}后）。",
+                      f"{action_cap(action)} scheduled at {when} (force, in {left}).")
+    return OK, tr(f"已安排在 {when} {action_word(action)}（{left}后）。",
+                  f"{action_cap(action)} scheduled at {when} (in {left}).")
 
 
 def cancel():
     """删除关机任务，返回 (status, message)。"""
-    target, force, output, ok = query_task()
+    target, action, force, output, ok = query_task()
     if not ok:
         return ERROR, tr("无法查询任务。", "Cannot query the task.")
     if target is None:
@@ -389,7 +487,7 @@ def cancel():
         return OK, tr("已取消计划关机。", "Scheduled shutdown canceled.")
 
     # 任务可能在这两步之间被人手动删掉了
-    remaining, force, _, query_ok = query_task()
+    remaining, action, force, _, query_ok = query_task()
     if query_ok and remaining is None:
         return NOTHING_TO_CANCEL, tr("当前没有计划关机。",
                                      "No shutdown is scheduled.")
@@ -399,7 +497,7 @@ def cancel():
 
 def clean():
     """清理已过期的历史计划，返回 (status, message)。"""
-    target, force, output, ok = query_task()
+    target, action, force, output, ok = query_task()
     if not ok:
         return ERROR, tr("无法查询任务。", "Cannot query the task.")
     if target is None:
@@ -417,15 +515,15 @@ def clean():
                          f"Failed to clean up: {output}")
 
     if executed:
-        return OK, tr(f"已清理原定于 {when} 的历史计划（状态：成功执行）。",
-                      f"Cleaned up the historical plan for {when} (status: executed successfully).")
-    return OK, tr(f"已清理原定于 {when} 的历史计划（状态：已错过）。",
-                  f"Cleaned up the historical plan for {when} (status: missed).")
+        return OK, tr(f"已清理原定于 {when} 的{action_word(action)}计划（状态：成功执行）。",
+                      f"Cleaned up the historical {action_word(action)} plan for {when} (status: executed successfully).")
+    return OK, tr(f"已清理原定于 {when} 的{action_word(action)}计划（状态：已错过）。",
+                  f"Cleaned up the historical {action_word(action)} plan for {when} (status: missed).")
 
 
 def get_status():
     """查询当前状态，返回 (status, 多行文本)。"""
-    target, force, output, ok = query_task()
+    target, action, force, output, ok = query_task()
     if not ok:
         return ERROR, tr("[ERROR] 无法查询任务。\n",
                          "[ERROR] Cannot query the task.\n")
@@ -437,8 +535,8 @@ def get_status():
     when = target.strftime("%Y-%m-%d %H:%M")
     if remaining <= 0:
         lines = [
-            tr(f"[INFO] 计划关机时间：{when}\n",
-               f"[INFO] Shutdown scheduled at {when}.\n"),
+            tr(f"[INFO] 计划{action_word(action)}时间：{when}\n",
+               f"[INFO] {action_cap(action)} scheduled at {when}.\n"),
             tr("[WARN] 发现已过期的历史计划，运行 muffinsd clean (-cl) 可清理。\n",
                "[WARN] An expired plan was found. Run \"muffinsd clean (-cl)\" to clean it up.\n"),
         ]
@@ -448,8 +546,8 @@ def get_status():
     left = format_left(minutes)
 
     lines = [
-        tr(f"[INFO] 计划关机时间：{when}\n",
-           f"[INFO] Shutdown scheduled at {when}.\n"),
+        tr(f"[INFO] 计划{action_word(action)}时间：{when}\n",
+           f"[INFO] {action_cap(action)} scheduled at {when}.\n"),
         tr(f"[INFO] 剩余时间：{left}\n",
            f"[INFO] Remaining time: {left}\n"),
     ]
@@ -522,6 +620,8 @@ def run_cli(args):
             print(f"muffinsd {APP_VERSION}")
             return 0
 
+    action = SHUTDOWN
+    action_set = False
     force = False
     want_status = False
     want_cancel = False
@@ -545,6 +645,13 @@ def run_cli(args):
         elif item.startswith("-") and len(item) > 1:
             return usage_error(tr(f"未知参数：{original}",
                                   f"Unknown argument: {original}"))
+        elif (not action_set and time_text is None and
+              item in ("shutdown", "restart", "sleep", "hibernate")):
+            action_set = True
+            if item == "restart":
+                action = RESTART
+            elif item in ("sleep", "hibernate"):
+                action = SLEEP
         else:
             if time_text is not None:
                 return usage_error(tr("只能指定一个时间参数。",
@@ -554,13 +661,13 @@ def run_cli(args):
     if want_cancel and want_clean:
         return usage_error(tr("cancel 和 clean 不能同时使用。",
                               "cancel and clean cannot be used together."))
-    if want_cancel and (time_text is not None or want_status or force):
+    if want_cancel and (time_text is not None or want_status or force or action_set):
         return usage_error(tr("cancel 不能与其他参数一起使用。",
                               "cancel cannot be combined with other arguments."))
-    if want_status and (time_text is not None or force):
-        return usage_error(tr("status 不能与时间或 --force 一起使用。",
-                              "status cannot be combined with a time value or --force."))
-    if want_clean and (time_text is not None or want_status or force):
+    if want_status and (time_text is not None or force or action_set):
+        return usage_error(tr("status 不能与时间、动作或 --force 一起使用。",
+                              "status cannot be combined with a time value, an action or --force."))
+    if want_clean and (time_text is not None or want_status or force or action_set):
         return usage_error(tr("clean 不能与其他参数一起使用。",
                               "clean cannot be combined with other arguments."))
 
@@ -587,7 +694,7 @@ def run_cli(args):
     if target is None:
         return 1
 
-    status, message = schedule(target, force)
+    status, message = schedule(target, action, force)
     print(format_status(status, message))
     return 0 if status == OK else 1
 

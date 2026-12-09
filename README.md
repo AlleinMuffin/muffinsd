@@ -24,7 +24,8 @@
 
 ### 功能特性
 
-- **定时关机** —— 支持 `30`、`30m`、`30s`、`1h30m`、`23:00` 等时间格式。
+- **多种电源动作** —— 关机、重启、休眠（`shutdown` / `restart` / `sleep`）。
+- **定时或立即执行** —— 支持 `30`、`30m`、`1h30m`、`23:00`，以及 `now` / `0` 立即执行。
 - **任务查询** —— 查看计划时间、剩余时间与关机模式。
 - **任务取消** —— 取消由 `muffinsd` 创建的关机任务。
 - **强制关机** —— 支持强制关闭正在运行的应用程序。
@@ -41,7 +42,7 @@
 
 #### 下载
 
-发布后可从 [Releases](https://github.com/AlleinMuffin/muffinsd/releases) 页面获取最新版本（`v1.1.0`）；发布之前，请按“从源码构建”一节自行编译。
+发布后可从 [Releases](https://github.com/AlleinMuffin/muffinsd/releases) 页面获取最新版本（`v1.2.0`）；发布之前，请按“从源码构建”一节自行编译。
 
 1. 下载适用于 Windows 的可执行文件。
 2. 如果下载的是压缩包，请先解压。
@@ -56,6 +57,16 @@
 
 ### 使用方法
 
+#### 动作
+
+| 动作 | 说明 |
+|---|---|
+| `shutdown` | 关机（默认，可省略） |
+| `restart` | 重启 |
+| `sleep` | 休眠（`hibernate` 同义） |
+
+动作写在时间前面，例如 `muffinsd restart 30`、`muffinsd sleep 23:00`。
+
 #### 时间格式
 
 | 输入 | 说明 |
@@ -65,6 +76,7 @@
 | `30s` | 30 秒后 |
 | `1h30m` | 1 小时 30 分钟后 |
 | `23:00` | 当天 23:00（若已过则顺延到明天） |
+| `now` / `0` / `0s` | 立即执行（5 秒内视为立刻） |
 
 时间上限为 24 小时。
 
@@ -76,6 +88,15 @@ muffinsd 30
 
 # 30 分钟后强制关机
 muffinsd 30 --force
+
+# 30 分钟后重启
+muffinsd restart 30
+
+# 23:00 休眠
+muffinsd sleep 23:00
+
+# 立即关机
+muffinsd now
 
 # 查询当前关机任务
 muffinsd status
@@ -97,7 +118,8 @@ muffinsd --version
 
 | 命令 | 说明 |
 |---|---|
-| `muffinsd <time>` | 创建定时关机任务 |
+| `muffinsd <time>` | 创建定时关机任务（默认 shutdown） |
+| `muffinsd <action> <time>` | 指定动作：shutdown / restart / sleep |
 | `muffinsd <time> --force` / `-f` | 创建强制关机任务 |
 | `muffinsd status` / `--status` / `-s` | 查询当前关机任务 |
 | `muffinsd cancel` / `--cancel` / `-c` | 取消关机任务 |
@@ -254,7 +276,8 @@ Rather than running as a background service, it uses the Windows Task Scheduler 
 
 ### Features
 
-- **Scheduled Shutdown** — Supports `30`, `30m`, `30s`, `1h30m`, and `23:00` time formats.
+- **Scheduled Shutdown** — Shutdown, restart, or hibernate (`shutdown` / `restart` / `sleep`).
+- **Scheduled or Immediate** — Supports `30`, `30m`, `1h30m`, `23:00`, and `now` / `0` for immediate execution.
 - **Task Inspection** — Shows the scheduled time, remaining time, and shutdown mode.
 - **Task Cancellation** — Cancels shutdown tasks created by `muffinsd`.
 - **Force Mode** — Optionally force running applications to close.
@@ -271,7 +294,7 @@ Rather than running as a background service, it uses the Windows Task Scheduler 
 
 #### Download
 
-The latest release (`v1.1.0`) will be available on the [Releases](https://github.com/AlleinMuffin/muffinsd/releases) page; until it is published, build from source as described below.
+The latest release (`v1.2.0`) will be available on the [Releases](https://github.com/AlleinMuffin/muffinsd/releases) page; until it is published, build from source as described below.
 
 1. Download the appropriate Windows executable.
 2. Extract the downloaded archive, if applicable.
@@ -286,6 +309,16 @@ This allows you to run `muffinsd` from any terminal location.
 
 ### Usage
 
+#### Actions
+
+| Action | Meaning |
+|---|---|
+| `shutdown` | Shut down (default, may be omitted) |
+| `restart` | Restart |
+| `sleep` | Hibernate (alias: `hibernate`) |
+
+The action goes before the time, e.g. `muffinsd restart 30` or `muffinsd sleep 23:00`.
+
 #### Time Formats
 
 | Input | Meaning |
@@ -295,6 +328,7 @@ This allows you to run `muffinsd` from any terminal location.
 | `30s` | 30 seconds from now |
 | `1h30m` | 1 hour 30 minutes from now |
 | `23:00` | Today at 23:00 (tomorrow if already passed) |
+| `now` / `0` / `0s` | Execute immediately (within 5 seconds) |
 
 The maximum duration is 24 hours.
 
@@ -306,6 +340,15 @@ muffinsd 30
 
 # Schedule a forced shutdown in 30 minutes
 muffinsd 30 --force
+
+# Restart in 30 minutes
+muffinsd restart 30
+
+# Hibernate at 23:00
+muffinsd sleep 23:00
+
+# Shut down immediately
+muffinsd now
 
 # Check the current shutdown task
 muffinsd status
@@ -327,7 +370,8 @@ muffinsd --version
 
 | Command | Description |
 |---|---|
-| `muffinsd <time>` | Schedule a shutdown |
+| `muffinsd <time>` | Schedule a shutdown (default action) |
+| `muffinsd <action> <time>` | Action: shutdown / restart / sleep |
 | `muffinsd <time> --force` / `-f` | Schedule a forced shutdown |
 | `muffinsd status` / `--status` / `-s` | Display the scheduled task |
 | `muffinsd cancel` / `--cancel` / `-c` | Cancel the scheduled task |
