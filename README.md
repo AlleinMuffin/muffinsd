@@ -28,6 +28,7 @@
 - **定时或立即执行** —— 支持 `30`、`30m`、`1h30m`、`23:00`，以及 `now` / `0` 立即执行。
 - **任务查询** —— 查看计划时间、剩余时间与关机模式。
 - **任务取消** —— 取消由 `muffinsd` 创建的关机任务。
+- **命令别名** —— 用 `alias` 生成短命令（如 `sd`），`status` 可查看当前别名。
 - **强制关机** —— 支持强制关闭正在运行的应用程序。
 - **轻量命令行** —— 简洁直观的命令行操作，程序无需常驻后台。
 - **中英双语** —— 根据 Windows 系统界面语言自动切换。
@@ -35,14 +36,14 @@
 ### 环境要求
 
 - Windows 10 / 11（64 位）
-- 运行不需要管理员权限（任务以当前用户身份创建）
+- 定时任务不需要管理员权限（以当前用户身份运行）；在安装目录创建别名需要写权限，安装版通常要管理员。
 - 从源码构建需要 C 编译器（如 MinGW-w64 `gcc`）
 
 ### 安装
 
 #### 下载
 
-发布后可从 [Releases](https://github.com/AlleinMuffin/muffinsd/releases) 页面获取最新版本（`v1.2.0`）；发布之前，请按“从源码构建”一节自行编译。
+发布后可从 [Releases](https://github.com/AlleinMuffin/muffinsd/releases) 页面获取最新版本（`v1.3.0`）；发布之前，请按“从源码构建”一节自行编译。
 
 1. 下载适用于 Windows 的可执行文件。
 2. 如果下载的是压缩包，请先解压。
@@ -107,6 +108,12 @@ muffinsd cancel
 # 清理已过期的历史计划
 muffinsd clean
 
+# 创建别名 sd
+muffinsd alias sd
+
+# 删除别名 sd
+muffinsd unalias sd
+
 # 查看帮助信息
 muffinsd help
 
@@ -124,6 +131,8 @@ muffinsd --version
 | `muffinsd status` / `--status` / `-s` | 查询当前关机任务 |
 | `muffinsd cancel` / `--cancel` / `-c` | 取消关机任务 |
 | `muffinsd clean` / `--clean` / `-cl` | 清理已过期的历史计划 |
+| `muffinsd alias <name> [-f]` | 创建别名（`-f` 强制覆盖冲突） |
+| `muffinsd unalias <name>` | 删除别名 |
 | `muffinsd help` / `--help` / `-h` | 显示帮助信息 |
 | `muffinsd --version` / `-v` | 显示版本信息 |
 | `muffinsd` | 显示版本、当前状态与帮助提示 |
@@ -132,6 +141,20 @@ muffinsd --version
 
 `status` 为只读操作；如果发现已过期的历史计划，会提示用 `muffinsd clean` 清理。
 
+#### 别名
+
+`alias` 会在 `muffinsd.exe` 所在目录生成 `<name>.bat`，不会复制可执行文件：
+
+```powershell
+muffinsd alias sd        # 创建 sd.bat
+muffinsd unalias sd      # 删除 sd.bat
+```
+
+- 别名名只支持 ASCII 字母、数字和 `.` `_` `-`，最长 60 个字符；
+- 不能使用 `muffinsd`、`shutdown` 或 Windows 保留名（如 `con`）；
+- PATH 中已有同名命令时默认拒绝创建，需加 `-f` 强制覆盖；
+- 创建后重新打开终端，即可直接运行 `sd`。
+
 #### 状态输出示例
 
 ```text
@@ -139,6 +162,7 @@ muffinsd --version
 [INFO] 剩余时间：2 小时 15 分钟
 [INFO] 模式：普通
 [INFO] 任务：muffinsd_shutdown
+[INFO] 当前可用别名：sd
 ```
 
 强制关机模式会额外显示两行警告：
@@ -280,6 +304,7 @@ Rather than running as a background service, it uses the Windows Task Scheduler 
 - **Scheduled or Immediate** — Supports `30`, `30m`, `1h30m`, `23:00`, and `now` / `0` for immediate execution.
 - **Task Inspection** — Shows the scheduled time, remaining time, and shutdown mode.
 - **Task Cancellation** — Cancels shutdown tasks created by `muffinsd`.
+- **Aliases** — Create short commands (e.g. `sd`) with `alias`; `status` lists them.
 - **Force Mode** — Optionally force running applications to close.
 - **Lightweight CLI** — A simple command-line interface; no background process required.
 - **Bilingual** — Chinese or English, following the Windows UI language.
@@ -287,14 +312,14 @@ Rather than running as a background service, it uses the Windows Task Scheduler 
 ### Requirements
 
 - Windows 10 / 11 (64-bit)
-- No administrator privileges required (the task runs as the current user)
+- No administrator privileges are needed for scheduled tasks (they run as the current user); creating aliases in the install directory needs write permission, usually administrator for the installed edition.
 - A C compiler (e.g. MinGW-w64 `gcc`) to build from source
 
 ### Installation
 
 #### Download
 
-The latest release (`v1.2.0`) will be available on the [Releases](https://github.com/AlleinMuffin/muffinsd/releases) page; until it is published, build from source as described below.
+The latest release (`v1.3.0`) will be available on the [Releases](https://github.com/AlleinMuffin/muffinsd/releases) page; until it is published, build from source as described below.
 
 1. Download the appropriate Windows executable.
 2. Extract the downloaded archive, if applicable.
@@ -359,6 +384,12 @@ muffinsd cancel
 # Clean up an expired historical plan
 muffinsd clean
 
+# Create an alias named sd
+muffinsd alias sd
+
+# Delete the sd alias
+muffinsd unalias sd
+
 # Display help information
 muffinsd help
 
@@ -376,6 +407,8 @@ muffinsd --version
 | `muffinsd status` / `--status` / `-s` | Display the scheduled task |
 | `muffinsd cancel` / `--cancel` / `-c` | Cancel the scheduled task |
 | `muffinsd clean` / `--clean` / `-cl` | Clean up an expired historical plan |
+| `muffinsd alias <name> [-f]` | Create an alias (`-f` overrides a conflict) |
+| `muffinsd unalias <name>` | Delete an alias |
 | `muffinsd help` / `--help` / `-h` | Display help |
 | `muffinsd --version` / `-v` | Display version |
 | `muffinsd` | Show version, current status, and a help hint |
@@ -384,6 +417,20 @@ Options may appear before or after the time: `muffinsd 30 --force` and `muffinsd
 
 `status` is read-only; when an expired historical plan is found, it suggests running `muffinsd clean`.
 
+#### Aliases
+
+`alias` writes `<name>.bat` next to `muffinsd.exe`; the executable is not copied:
+
+```powershell
+muffinsd alias sd        # creates sd.bat
+muffinsd unalias sd      # deletes sd.bat
+```
+
+- Alias names may only contain ASCII letters, digits, `.`, `_`, and `-` (max 60 characters);
+- `muffinsd`, `shutdown`, and Windows reserved names (such as `con`) are rejected;
+- If PATH already contains a command with that name, creation is refused unless `-f` is given;
+- Reopen the terminal after creating an alias, then run `sd` directly.
+
 #### Example Status Output
 
 ```text
@@ -391,6 +438,7 @@ Options may appear before or after the time: `muffinsd 30 --force` and `muffinsd
 [INFO] Remaining time: 2h 15m
 [INFO] Mode: Normal
 [INFO] Task: muffinsd_shutdown
+[INFO] Active aliases: sd
 ```
 
 Force mode adds two warning lines:

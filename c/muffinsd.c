@@ -21,9 +21,10 @@
 #include <stdarg.h>
 #include <time.h>
 #include <ctype.h>
+#include <wchar.h>
 
 #define MAX_MINUTES 1440
-#define APP_VERSION "1.2.0"
+#define APP_VERSION "1.3.0"
 
 /* status codes */
 #define ST_OK        0
@@ -95,6 +96,8 @@ static const char *HELP_ZH =
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
     "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd alias <名称> [-f]\n"
+    "  muffinsd unalias <名称>\n"
     "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
@@ -103,6 +106,11 @@ static const char *HELP_ZH =
     "  shutdown    关机（默认）\n"
     "  restart     重启\n"
     "  sleep       休眠（hibernate 同义）\n"
+    "\n"
+    "别名:\n"
+    "\n"
+    "  muffinsd alias sd        创建 sd.bat 别名（-f 强制覆盖冲突）\n"
+    "  muffinsd unalias sd      删除别名\n"
     "\n"
     "时间格式:\n"
     "\n"
@@ -135,6 +143,8 @@ static const char *HELP_ZH =
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
     "  muffinsd clean\n"
+    "  muffinsd alias sd\n"
+    "  muffinsd unalias sd\n"
     "\n"
     "注意: --force 会强制关闭程序，未保存的数据可能丢失。\n";
 
@@ -146,6 +156,8 @@ static const char *HELP_EN =
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
     "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd alias <name> [-f]\n"
+    "  muffinsd unalias <name>\n"
     "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
@@ -154,6 +166,11 @@ static const char *HELP_EN =
     "  shutdown    Shut down (default)\n"
     "  restart     Restart\n"
     "  sleep       Hibernate (alias: hibernate)\n"
+    "\n"
+    "Aliases:\n"
+    "\n"
+    "  muffinsd alias sd        Create an sd.bat alias (-f overrides a conflict)\n"
+    "  muffinsd unalias sd      Delete the alias\n"
     "\n"
     "Time formats:\n"
     "\n"
@@ -186,6 +203,8 @@ static const char *HELP_EN =
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
     "  muffinsd clean\n"
+    "  muffinsd alias sd\n"
+    "  muffinsd unalias sd\n"
     "\n"
     "Note: --force closes programs without saving; unsaved data may be lost.\n";
 
@@ -652,6 +671,416 @@ static int get_task_run_info(void)
         return 0;
     }
     return value == 0;
+}
+
+/* ===== alias layer ===== */
+
+#define ALIAS_OK           0
+#define ALIAS_ERR_EMPTY    1
+#define ALIAS_ERR_LONG     2
+#define ALIAS_ERR_CHAR     3
+#define ALIAS_ERR_RESERVED 4
+#define ALIAS_ERR_DEVICE   5
+
+static int contains_nocase(const char *haystack, const char *needle)
+{
+    size_t nlen;
+    const char *p;
+
+    nlen = strlen(needle);
+    if (nlen == 0) {
+        return 1;
+    }
+    for (p = haystack; *p != 0; p++) {
+        if (_strnicmp(p, needle, nlen) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Alias names are limited to ASCII letters, digits and . _ - */
+static int alias_check_name(const char *name)
+{
+    static const char *device_names[] = {
+        "con", "prn", "aux", "nul",
+        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7",
+        "lpt8", "lpt9", NULL
+    };
+    size_t i;
+    size_t len;
+
+    len = strlen(name);
+    if (len == 0) {
+        return ALIAS_ERR_EMPTY;
+    }
+    if (len > 60) {
+        return ALIAS_ERR_LONG;
+    }
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        return ALIAS_ERR_CHAR;
+    }
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (!(isalnum(c) || c == '.' || c == '_' || c == '-')) {
+            return ALIAS_ERR_CHAR;
+        }
+    }
+    if (_stricmp(name, "muffinsd") == 0 || _stricmp(name, "shutdown") == 0) {
+        return ALIAS_ERR_RESERVED;
+    }
+    for (i = 0; device_names[i] != NULL; i++) {
+        if (_stricmp(name, device_names[i]) == 0) {
+            return ALIAS_ERR_DEVICE;
+        }
+    }
+    return ALIAS_OK;
+}
+
+static void alias_error_message(int code, const char *name, char *msg,
+                                size_t size)
+{
+    switch (code) {
+    case ALIAS_ERR_EMPTY:
+        _snprintf(msg, size, "%s",
+                  tr("别名名称不能为空。", "Alias name cannot be empty."));
+        break;
+    case ALIAS_ERR_LONG:
+        _snprintf(msg, size, "%s",
+                  tr("别名名称过长（最多 60 个字符）。",
+                     "Alias name is too long (max 60 characters)."));
+        break;
+    case ALIAS_ERR_RESERVED:
+        _snprintf(msg, size,
+                  tr("不允许使用 \"%s\" 作为别名。",
+                     "\"%s\" cannot be used as an alias."), name);
+        break;
+    case ALIAS_ERR_DEVICE:
+        _snprintf(msg, size,
+                  tr("\"%s\" 是 Windows 保留名称，不能作为别名。",
+                     "\"%s\" is a reserved Windows name and cannot be used as an alias."),
+                  name);
+        break;
+    default:
+        _snprintf(msg, size,
+                  tr("别名名称包含非法字符：%s",
+                     "Alias name contains invalid characters: %s"), name);
+        break;
+    }
+}
+
+static int get_exe_dir(wchar_t *dir, size_t size)
+{
+    wchar_t path[MAX_PATH];
+    DWORD len;
+    wchar_t *slash;
+
+    len = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return 0;
+    }
+    slash = wcsrchr(path, L'\\');
+    if (slash == NULL) {
+        return 0;
+    }
+    *slash = L'\0';
+    if (wcslen(path) >= size) {
+        return 0;
+    }
+    wcscpy(dir, path);
+    return 1;
+}
+
+static int to_wide(const char *src, wchar_t *dst, int count)
+{
+    return MultiByteToWideChar(CP_ACP, 0, src, -1, dst, count) > 0;
+}
+
+static void build_alias_path(const wchar_t *dir, const wchar_t *name,
+                             wchar_t *out, size_t size)
+{
+    _snwprintf(out, size, L"%s\\%s.bat", dir, name);
+    out[size - 1] = L'\0';
+}
+
+static int search_with_ext(const wchar_t *name, const wchar_t *ext,
+                           wchar_t *found, size_t size)
+{
+    wchar_t pattern[MAX_PATH];
+    DWORD len;
+
+    _snwprintf(pattern, MAX_PATH, L"%s%s", name, ext);
+    pattern[MAX_PATH - 1] = L'\0';
+    len = SearchPathW(NULL, pattern, NULL, (DWORD)size, found, NULL);
+    return len > 0 && len < (DWORD)size;
+}
+
+/* Look the name up like "where": try common extensions, then PATHEXT. */
+static int find_command(const wchar_t *name, wchar_t *found, size_t size)
+{
+    static const wchar_t *defaults[] = {
+        L".COM", L".EXE", L".BAT", L".CMD", NULL
+    };
+    wchar_t path_ext[1024];
+    wchar_t *p;
+    int i;
+
+    for (i = 0; defaults[i] != NULL; i++) {
+        if (search_with_ext(name, defaults[i], found, size)) {
+            return 1;
+        }
+    }
+
+    if (GetEnvironmentVariableW(L"PATHEXT", path_ext, 1024) == 0) {
+        return 0;
+    }
+    p = path_ext;
+    while (*p != 0) {
+        wchar_t *semi;
+        wchar_t ext[16];
+        size_t len;
+
+        semi = wcschr(p, L';');
+        if (semi != NULL) {
+            *semi = L'\0';
+        }
+        len = wcslen(p);
+        if (len > 0 && len < sizeof(ext) / sizeof(ext[0])) {
+            wcsncpy(ext, p, sizeof(ext) / sizeof(ext[0]) - 1);
+            ext[sizeof(ext) / sizeof(ext[0]) - 1] = L'\0';
+            if (search_with_ext(name, ext, found, size)) {
+                return 1;
+            }
+        }
+        if (semi == NULL) {
+            break;
+        }
+        p = semi + 1;
+    }
+    return 0;
+}
+
+static int write_alias_file(const wchar_t *path)
+{
+    FILE *f;
+
+    f = _wfopen(path, L"wb");
+    if (f == NULL) {
+        return 0;
+    }
+    fputs("@echo off\r\n\"%~dp0muffinsd.exe\" %*\r\n", f);
+    fclose(f);
+    return 1;
+}
+
+static int make_alias(const char *name, int force, char *msg, size_t size)
+{
+    wchar_t wname[128];
+    wchar_t dir[MAX_PATH];
+    wchar_t target[MAX_PATH];
+    wchar_t found[MAX_PATH];
+    char found_a[MAX_PATH * 3];
+    char target_a[MAX_PATH * 3];
+    int code;
+
+    code = alias_check_name(name);
+    if (code != ALIAS_OK) {
+        alias_error_message(code, name, msg, size);
+        return ST_ERROR;
+    }
+    if (!to_wide(name, wname, 128) || !get_exe_dir(dir, MAX_PATH)) {
+        _snprintf(msg, size, "%s",
+                  tr("无法确定 muffinsd 所在目录。",
+                     "Cannot determine the muffinsd directory."));
+        return ST_ERROR;
+    }
+    build_alias_path(dir, wname, target, MAX_PATH);
+
+    if (find_command(wname, found, MAX_PATH) &&
+        _wcsicmp(found, target) != 0 && !force) {
+        wide_to_utf8(found, found_a, sizeof(found_a));
+        _snprintf(msg, size,
+                  tr("系统已存在名为 \"%s\" 的命令（位于 %s）。为防止冲突，已取消创建。如确需创建，请使用：muffinsd alias %s -f。",
+                     "A command named \"%s\" already exists (%s). Creation canceled to avoid a conflict. To create it anyway, run: muffinsd alias %s -f."),
+                  name, found_a, name);
+        return ST_NOTHING;
+    }
+
+    if (!write_alias_file(target)) {
+        wide_to_utf8(target, target_a, sizeof(target_a));
+        _snprintf(msg, size,
+                  tr("创建别名失败：无法写入 %s",
+                     "Failed to create alias: cannot write %s"), target_a);
+        return ST_ERROR;
+    }
+
+    _snprintf(msg, size,
+              tr("成功创建别名 \"%s\"！请重新打开终端（或重启 CMD/PowerShell），输入 %s 即可使用。",
+                 "Alias \"%s\" created. Reopen the terminal (or restart CMD/PowerShell) and type %s to use it."),
+              name, name);
+    return ST_OK;
+}
+
+static int remove_alias(const char *name, char *msg, size_t size)
+{
+    wchar_t wname[128];
+    wchar_t dir[MAX_PATH];
+    wchar_t target[MAX_PATH];
+    FILE *f;
+    char content[512];
+    size_t n;
+    int code;
+
+    code = alias_check_name(name);
+    if (code != ALIAS_OK) {
+        alias_error_message(code, name, msg, size);
+        return ST_ERROR;
+    }
+    if (!to_wide(name, wname, 128) || !get_exe_dir(dir, MAX_PATH)) {
+        _snprintf(msg, size, "%s",
+                  tr("无法确定 muffinsd 所在目录。",
+                     "Cannot determine the muffinsd directory."));
+        return ST_ERROR;
+    }
+    build_alias_path(dir, wname, target, MAX_PATH);
+
+    f = _wfopen(target, L"rb");
+    if (f == NULL) {
+        _snprintf(msg, size,
+                  tr("未找到名为 \"%s\" 的别名。",
+                     "No alias named \"%s\" was found."), name);
+        return ST_NOTHING;
+    }
+    n = fread(content, 1, sizeof(content) - 1, f);
+    fclose(f);
+    content[n] = 0;
+
+    if (!contains_nocase(content, "muffinsd.exe")) {
+        _snprintf(msg, size,
+                  tr("未找到名为 \"%s\" 的别名。",
+                     "No alias named \"%s\" was found."), name);
+        return ST_NOTHING;
+    }
+
+    if (!DeleteFileW(target)) {
+        _snprintf(msg, size,
+                  tr("删除别名失败：%s", "Failed to delete alias: %s"), name);
+        return ST_ERROR;
+    }
+
+    _snprintf(msg, size,
+              tr("成功删除别名 \"%s\"。", "Alias \"%s\" deleted."), name);
+    return ST_OK;
+}
+
+static void get_aliases(char *out, size_t size)
+{
+    wchar_t dir[MAX_PATH];
+    wchar_t pattern[MAX_PATH];
+    WIN32_FIND_DATAW data;
+    HANDLE handle;
+    char names[16][64];
+    int count;
+    int i;
+    int j;
+
+    out[0] = 0;
+    count = 0;
+
+    if (!get_exe_dir(dir, MAX_PATH)) {
+        return;
+    }
+    _snwprintf(pattern, MAX_PATH, L"%s\\*.bat", dir);
+    pattern[MAX_PATH - 1] = L'\0';
+
+    handle = FindFirstFileW(pattern, &data);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+
+    do {
+        wchar_t full[MAX_PATH];
+        wchar_t base[64];
+        FILE *f;
+        char content[512];
+        size_t n;
+        wchar_t *dot;
+
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            continue;
+        }
+        if (count >= 16) {
+            break;
+        }
+        _snwprintf(full, MAX_PATH, L"%s\\%s", dir, data.cFileName);
+        full[MAX_PATH - 1] = L'\0';
+        f = _wfopen(full, L"rb");
+        if (f == NULL) {
+            continue;
+        }
+        n = fread(content, 1, sizeof(content) - 1, f);
+        fclose(f);
+        content[n] = 0;
+        if (!contains_nocase(content, "muffinsd.exe")) {
+            continue;
+        }
+
+        wcsncpy(base, data.cFileName, 63);
+        base[63] = L'\0';
+        dot = wcsrchr(base, L'.');
+        if (dot != NULL && _wcsicmp(dot, L".bat") == 0) {
+            *dot = L'\0';
+        }
+        wide_to_utf8(base, names[count], sizeof(names[count]));
+        count++;
+    } while (FindNextFileW(handle, &data));
+
+    FindClose(handle);
+
+    for (i = 1; i < count; i++) {
+        char tmp[64];
+        strncpy(tmp, names[i], sizeof(tmp) - 1);
+        tmp[sizeof(tmp) - 1] = 0;
+        j = i - 1;
+        while (j >= 0 && _stricmp(names[j], tmp) > 0) {
+            strncpy(names[j + 1], names[j], sizeof(names[j + 1]) - 1);
+            names[j + 1][sizeof(names[j + 1]) - 1] = 0;
+            j--;
+        }
+        strncpy(names[j + 1], tmp, sizeof(names[j + 1]) - 1);
+        names[j + 1][sizeof(names[j + 1]) - 1] = 0;
+    }
+
+    for (i = 0; i < count; i++) {
+        size_t used;
+
+        if (i > 0) {
+            used = strlen(out);
+            if (used >= size - 1) {
+                break;
+            }
+            strncat(out, ", ", size - used - 1);
+        }
+        used = strlen(out);
+        if (used >= size - 1) {
+            break;
+        }
+        strncat(out, names[i], size - used - 1);
+    }
+}
+
+static void append_alias_line(char *msg, size_t size)
+{
+    char aliases[512];
+
+    get_aliases(aliases, sizeof(aliases));
+    if (aliases[0] != 0) {
+        append(msg, size,
+               tr("[INFO] 当前可用别名：%s\n",
+                  "[INFO] Active aliases: %s\n"),
+               aliases);
+    }
 }
 
 /* ===== time parsing layer ===== */
@@ -1134,6 +1563,7 @@ static int get_status(char *msg, size_t size)
         append(msg, size, "%s\n",
                tr("[INFO] 当前没有计划关机。",
                   "[INFO] No shutdown is currently scheduled."));
+        append_alias_line(msg, size);
         return ST_INACTIVE;
     }
 
@@ -1149,6 +1579,7 @@ static int get_status(char *msg, size_t size)
         append(msg, size, "%s\n",
                tr("[WARN] 发现已过期的历史计划，运行 muffinsd clean (-cl) 可清理。",
                   "[WARN] An expired plan was found. Run \"muffinsd clean (-cl)\" to clean it up."));
+        append_alias_line(msg, size);
         return ST_INACTIVE;
     }
 
@@ -1176,6 +1607,7 @@ static int get_status(char *msg, size_t size)
     wide_to_utf8(TASK_NAME_W, task_name, sizeof(task_name));
     append(msg, size,
            tr("[INFO] 任务：%s\n", "[INFO] Task: %s\n"), task_name);
+    append_alias_line(msg, size);
 
     return ST_ACTIVE;
 }
@@ -1222,9 +1654,10 @@ static int usage_error(const char *detail)
 
 static int run_cli(int argc, char **argv)
 {
-    char msg[1024];
+    char msg[2048];
     char text[64];
     char time_text[64];
+    char alias_name[128];
     char detail[256];
     char time_set;
     char action_set;
@@ -1232,6 +1665,9 @@ static int run_cli(int argc, char **argv)
     char want_status;
     char want_cancel;
     char want_clean;
+    char want_alias;
+    char want_unalias;
+    char alias_set;
     int action;
     time_t target;
     int i;
@@ -1270,6 +1706,10 @@ static int run_cli(int argc, char **argv)
     want_status = 0;
     want_cancel = 0;
     want_clean = 0;
+    want_alias = 0;
+    want_unalias = 0;
+    alias_set = 0;
+    alias_name[0] = 0;
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-C") == 0) {
@@ -1292,11 +1732,15 @@ static int run_cli(int argc, char **argv)
             want_clean = 1;
         } else if (strcmp(text, "status") == 0) {
             want_status = 1;
+        } else if (strcmp(text, "alias") == 0) {
+            want_alias = 1;
+        } else if (strcmp(text, "unalias") == 0) {
+            want_unalias = 1;
         } else if (text[0] == '-' && text[1] != 0) {
             _snprintf(detail, sizeof(detail),
                       tr("未知参数：%s", "Unknown argument: %s"), argv[i]);
             return usage_error(detail);
-        } else if (!action_set && !time_set &&
+        } else if (!action_set && !time_set && !want_alias && !want_unalias &&
                    (strcmp(text, "shutdown") == 0 ||
                     strcmp(text, "restart") == 0 ||
                     strcmp(text, "sleep") == 0 ||
@@ -1311,14 +1755,54 @@ static int run_cli(int argc, char **argv)
                 action = ACT_SHUTDOWN;
             }
         } else {
-            if (time_set) {
-                return usage_error(tr("只能指定一个时间参数。",
-                                      "Only one time value is allowed."));
+            if (want_alias || want_unalias) {
+                if (alias_set) {
+                    return usage_error(tr("只能指定一个别名。",
+                                          "Only one alias name is allowed."));
+                }
+                alias_set = 1;
+                strncpy(alias_name, argv[i], sizeof(alias_name) - 1);
+                alias_name[sizeof(alias_name) - 1] = 0;
+            } else {
+                if (time_set) {
+                    return usage_error(tr("只能指定一个时间参数。",
+                                          "Only one time value is allowed."));
+                }
+                time_set = 1;
+                strncpy(time_text, text, sizeof(time_text) - 1);
+                time_text[sizeof(time_text) - 1] = 0;
             }
-            time_set = 1;
-            strncpy(time_text, text, sizeof(time_text) - 1);
-            time_text[sizeof(time_text) - 1] = 0;
         }
+    }
+
+    if (want_alias && want_unalias) {
+        return usage_error(tr("alias 和 unalias 不能同时使用。",
+                              "alias and unalias cannot be used together."));
+    }
+    if ((want_alias || want_unalias) &&
+        (time_set || want_status || want_cancel || want_clean || action_set)) {
+        return usage_error(tr("alias/unalias 不能与其他参数一起使用。",
+                              "alias/unalias cannot be combined with other arguments."));
+    }
+    if (want_unalias && force) {
+        return usage_error(tr("unalias 不接受 --force。",
+                              "unalias does not accept --force."));
+    }
+    if ((want_alias || want_unalias) && !alias_set) {
+        return usage_error(tr("缺少别名名称，例如：muffinsd alias sd",
+                              "Missing alias name, e.g. muffinsd alias sd"));
+    }
+
+    if (want_alias) {
+        int status = make_alias(alias_name, (int)force, msg, sizeof(msg));
+        print_status(status, msg);
+        return status == ST_OK ? 0 : 1;
+    }
+
+    if (want_unalias) {
+        int status = remove_alias(alias_name, msg, sizeof(msg));
+        print_status(status, msg);
+        return status == ST_OK ? 0 : 1;
     }
 
     if (want_cancel && want_clean) {

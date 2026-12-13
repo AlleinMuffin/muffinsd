@@ -9,6 +9,23 @@ C 版（`c/muffinsd.c`）与 Python 版（`python/muffinsd.py`）保持功能一
 
 - 暂无
 
+## [1.3.0] - 2026-12-14
+
+新增命令别名，状态可以盘点当前别名。
+
+### 新增
+
+- `alias <name> [-f]`：在 `muffinsd.exe` 同级目录生成 `<name>.bat` 指针，不复制 exe
+- `unalias <name>`：删除由 `alias` 生成的 `.bat`
+- `status` 末尾显示“当前可用别名”，扫描同级目录中内容含 `muffinsd.exe` 的 `.bat`
+- 别名名称校验：仅 ASCII 字母、数字和 `.` `_` `-`，禁止 `muffinsd`、`shutdown` 与 Windows 保留名
+- 别名冲突检测：`shutil.which` / `SearchPathW`（含 PATHEXT）；目标一致可覆盖，否则需 `-f`
+
+### 变更
+
+- 帮助文档新增“别名”段和 `alias` / `unalias` 示例
+- 创建别名需要安装目录写权限，安装版通常需要管理员
+
 ## [1.2.0] - 2026-12-08
 
 新增电源动作与立刻执行；任务和状态都带上动作信息。
@@ -110,6 +127,6 @@ C 版（`c/muffinsd.c`）与 Python 版（`python/muffinsd.py`）保持功能一
 
 ## 版本说明
 
-- 版本命名：`indev`（实验）→ `alpha`（可用原型）→ `1.0.0`（首个正式版本）→ `1.2.0`。
-- 当前正式版本为 **1.2.0**。
+- 版本命名：`indev`（实验）→ `alpha`（可用原型）→ `1.0.0`（首个正式版本）→ `1.3.0`。
+- 当前正式版本为 **1.3.0**。
 - 版本号以 `c/muffinsd.c` 和 `python/muffinsd.py` 中的 `APP_VERSION` 为准，发布时需同步更新本文件。

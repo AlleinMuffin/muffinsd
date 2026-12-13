@@ -3,12 +3,24 @@
 import ctypes
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
+
+# 别名文件写在 muffinsd 所在目录（Python 版取脚本目录）。
+EXE_DIR = Path(__file__).resolve().parent
+ALIAS_MARKER = "muffinsd.exe"
+ALIAS_TEMPLATE = '@echo off\r\n"%~dp0muffinsd.exe" %*\r\n'
+ALIAS_RESERVED = (
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+)
 
 # 测试/演示用：设置 MUFFINSD_DRY_RUN=1 后，任何真实电源操作、任务创建和删除都不会执行。
 DRY_RUN = os.environ.get("MUFFINSD_DRY_RUN") == "1"
@@ -97,6 +109,8 @@ HELP_ZH = (
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
     "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd alias <名称> [-f]\n"
+    "  muffinsd unalias <名称>\n"
     "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
@@ -105,6 +119,11 @@ HELP_ZH = (
     "  shutdown    关机（默认）\n"
     "  restart     重启\n"
     "  sleep       休眠（hibernate 同义）\n"
+    "\n"
+    "别名:\n"
+    "\n"
+    "  muffinsd alias sd        创建 sd.bat 别名（-f 强制覆盖冲突）\n"
+    "  muffinsd unalias sd      删除别名\n"
     "\n"
     "时间格式:\n"
     "\n"
@@ -137,6 +156,8 @@ HELP_ZH = (
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
     "  muffinsd clean\n"
+    "  muffinsd alias sd\n"
+    "  muffinsd unalias sd\n"
     "\n"
     "注意: --force 会强制关闭程序，未保存的数据可能丢失。"
 )
@@ -149,6 +170,8 @@ HELP_EN = (
     "  muffinsd status | --status | -s\n"
     "  muffinsd cancel | --cancel | -c\n"
     "  muffinsd clean | --clean | -cl\n"
+    "  muffinsd alias <name> [-f]\n"
+    "  muffinsd unalias <name>\n"
     "  muffinsd help | --help | -h\n"
     "  muffinsd --version\n"
     "\n"
@@ -157,6 +180,11 @@ HELP_EN = (
     "  shutdown    Shut down (default)\n"
     "  restart     Restart\n"
     "  sleep       Hibernate (alias: hibernate)\n"
+    "\n"
+    "Aliases:\n"
+    "\n"
+    "  muffinsd alias sd        Create an sd.bat alias (-f overrides a conflict)\n"
+    "  muffinsd unalias sd      Delete the alias\n"
     "\n"
     "Time formats:\n"
     "\n"
@@ -189,6 +217,8 @@ HELP_EN = (
     "  muffinsd cancel\n"
     "  muffinsd -c\n"
     "  muffinsd clean\n"
+    "  muffinsd alias sd\n"
+    "  muffinsd unalias sd\n"
     "\n"
     "Note: --force closes programs without saving; unsaved data may be lost."
 )
@@ -316,6 +346,111 @@ def get_task_run_info():
     except ValueError:
         return False
     return value == 0
+
+
+# ===== 别名区 =====
+def alias_name_error(name):
+    """返回名称错误说明；合法时返回 None。"""
+    if not name:
+        return tr("别名名称不能为空。", "Alias name cannot be empty.")
+    if len(name) > 60:
+        return tr("别名名称过长（最多 60 个字符）。",
+                  "Alias name is too long (max 60 characters).")
+    if name in (".", ".."):
+        return tr("别名名称无效。", "Invalid alias name.")
+    for ch in name:
+        if not (ch.isascii() and (ch.isalnum() or ch in "._-")):
+            return tr(f"别名名称包含非法字符：{name}",
+                      f"Alias name contains invalid characters: {name}")
+
+    lowered = name.lower()
+    if lowered in ("muffinsd", "shutdown"):
+        return tr(f'不允许使用 "{name}" 作为别名。',
+                  f'"{name}" cannot be used as an alias.')
+    if lowered in ALIAS_RESERVED:
+        return tr(f'"{name}" 是 Windows 保留名称，不能作为别名。',
+                  f'"{name}" is a reserved Windows name and cannot be used as an alias.')
+    return None
+
+
+def get_aliases():
+    """扫描 muffinsd 所在目录，返回调用 muffinsd.exe 的 .bat 别名。"""
+    names = []
+    try:
+        for path in EXE_DIR.glob("*.bat"):
+            try:
+                text = path.read_text(encoding="ascii", errors="ignore")
+            except OSError:
+                continue
+            if ALIAS_MARKER in text.lower():
+                names.append(path.stem)
+    except OSError:
+        return []
+    return sorted(names, key=str.lower)
+
+
+def alias_status_line():
+    """状态输出末尾的别名行；没有别名时返回空字符串。"""
+    aliases = get_aliases()
+    if not aliases:
+        return ""
+    joined = ", ".join(aliases)
+    return tr(f"[INFO] 当前可用别名：{joined}\n",
+              f"[INFO] Active aliases: {joined}\n")
+
+
+def make_alias(name, force):
+    """创建 <name>.bat 别名，返回 (status, message)。"""
+    problem = alias_name_error(name)
+    if problem is not None:
+        return ERROR, problem
+
+    target = EXE_DIR / f"{name}.bat"
+    found = shutil.which(name)
+    if found:
+        same = (os.path.normcase(os.path.abspath(found)) ==
+                os.path.normcase(os.path.abspath(target)))
+        if not same and not force:
+            return NOTHING_TO_CANCEL, tr(
+                f'系统已存在名为 "{name}" 的命令（位于 {found}）。为防止冲突，已取消创建。'
+                f'如确需创建，请使用：muffinsd alias {name} -f。',
+                f'A command named "{name}" already exists ({found}). Creation canceled '
+                f'to avoid a conflict. To create it anyway, run: muffinsd alias {name} -f.')
+
+    try:
+        target.write_bytes(ALIAS_TEMPLATE.encode("ascii"))
+    except OSError as e:
+        return ERROR, tr(f"创建别名失败：{e}", f"Failed to create alias: {e}")
+
+    return OK, tr(
+        f'成功创建别名 "{name}"！请重新打开终端（或重启 CMD/PowerShell），输入 {name} 即可使用。',
+        f'Alias "{name}" created. Reopen the terminal (or restart CMD/PowerShell) '
+        f'and type {name} to use it.')
+
+
+def remove_alias(name):
+    """删除 <name>.bat 别名，返回 (status, message)。"""
+    problem = alias_name_error(name)
+    if problem is not None:
+        return ERROR, problem
+
+    target = EXE_DIR / f"{name}.bat"
+    try:
+        text = target.read_text(encoding="ascii", errors="ignore")
+    except OSError:
+        return NOTHING_TO_CANCEL, tr(f'未找到名为 "{name}" 的别名。',
+                                     f'No alias named "{name}" was found.')
+
+    if ALIAS_MARKER not in text.lower():
+        return NOTHING_TO_CANCEL, tr(f'未找到名为 "{name}" 的别名。',
+                                     f'No alias named "{name}" was found.')
+
+    try:
+        target.unlink()
+    except OSError as e:
+        return ERROR, tr(f"删除别名失败：{e}", f"Failed to delete alias: {e}")
+
+    return OK, tr(f'成功删除别名 "{name}"。', f'Alias "{name}" deleted.')
 
 
 # ===== 时间解析区 =====
@@ -529,7 +664,7 @@ def get_status():
                          "[ERROR] Cannot query the task.\n")
     if target is None:
         return INACTIVE, tr("[INFO] 当前没有计划关机。\n",
-                            "[INFO] No shutdown is currently scheduled.\n")
+                            "[INFO] No shutdown is currently scheduled.\n") + alias_status_line()
 
     remaining = (target - datetime.now()).total_seconds()
     when = target.strftime("%Y-%m-%d %H:%M")
@@ -540,7 +675,7 @@ def get_status():
             tr("[WARN] 发现已过期的历史计划，运行 muffinsd clean (-cl) 可清理。\n",
                "[WARN] An expired plan was found. Run \"muffinsd clean (-cl)\" to clean it up.\n"),
         ]
-        return INACTIVE, "".join(lines)
+        return INACTIVE, "".join(lines) + alias_status_line()
 
     minutes = int((remaining + 30) // 60)
     left = format_left(minutes)
@@ -560,6 +695,7 @@ def get_status():
         lines.append(tr("[INFO] 模式：普通\n", "[INFO] Mode: Normal\n"))
     lines.append(tr(f"[INFO] 任务：{TASK_NAME}\n",
                     f"[INFO] Task: {TASK_NAME}\n"))
+    lines.append(alias_status_line())
     return ACTIVE, "".join(lines)
 
 
@@ -626,6 +762,9 @@ def run_cli(args):
     want_status = False
     want_cancel = False
     want_clean = False
+    want_alias = False
+    want_unalias = False
+    alias_name = None
     time_text = None
 
     for original in args:
@@ -642,10 +781,15 @@ def run_cli(args):
             want_cancel = True
         elif item in ("-cl", "--clean", "clean"):
             want_clean = True
+        elif item == "alias":
+            want_alias = True
+        elif item == "unalias":
+            want_unalias = True
         elif item.startswith("-") and len(item) > 1:
             return usage_error(tr(f"未知参数：{original}",
                                   f"Unknown argument: {original}"))
         elif (not action_set and time_text is None and
+              not want_alias and not want_unalias and
               item in ("shutdown", "restart", "sleep", "hibernate")):
             action_set = True
             if item == "restart":
@@ -653,10 +797,42 @@ def run_cli(args):
             elif item in ("sleep", "hibernate"):
                 action = SLEEP
         else:
-            if time_text is not None:
-                return usage_error(tr("只能指定一个时间参数。",
-                                      "Only one time value is allowed."))
-            time_text = item
+            if want_alias or want_unalias:
+                if alias_name is not None:
+                    return usage_error(tr("只能指定一个别名。",
+                                          "Only one alias name is allowed."))
+                alias_name = original
+            else:
+                if time_text is not None:
+                    return usage_error(tr("只能指定一个时间参数。",
+                                          "Only one time value is allowed."))
+                time_text = item
+
+    if want_alias and want_unalias:
+        return usage_error(tr("alias 和 unalias 不能同时使用。",
+                              "alias and unalias cannot be used together."))
+    if (want_alias or want_unalias) and (
+            time_text is not None or want_status or want_cancel or
+            want_clean or action_set):
+        return usage_error(tr("alias/unalias 不能与其他参数一起使用。",
+                              "alias/unalias cannot be combined with other arguments."))
+    if want_unalias and force:
+        return usage_error(tr("unalias 不接受 --force。",
+                              "unalias does not accept --force."))
+    if want_alias or want_unalias:
+        if alias_name is None:
+            return usage_error(tr("缺少别名名称，例如：muffinsd alias sd",
+                                  "Missing alias name, e.g. muffinsd alias sd"))
+
+    if want_alias:
+        status, message = make_alias(alias_name, force)
+        print(format_status(status, message))
+        return 0 if status == OK else 1
+
+    if want_unalias:
+        status, message = remove_alias(alias_name)
+        print(format_status(status, message))
+        return 0 if status == OK else 1
 
     if want_cancel and want_clean:
         return usage_error(tr("cancel 和 clean 不能同时使用。",
